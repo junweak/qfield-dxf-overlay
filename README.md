@@ -40,8 +40,8 @@ the point: it is a reference, not data.
 **From a URL (recommended)**
 
 1. QField → side dashboard → gear → **Plugins**
-2. **Install plugin from URL** → point at the release zip
-   (`.../releases/latest/download/dxf-overlay-v1.0.0.zip`)
+2. **Install plugin from URL** → paste
+   `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.0.zip`
 3. Enable the plugin, accept the permission prompt
 
 **From a file**

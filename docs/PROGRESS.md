@@ -56,6 +56,9 @@
 ## Next
 
 - On-device test with a real PRS92 survey DXF and a local-coordinate one.
+  Install from
+  `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.0.zip`
+  (repo: `junweak/qfield-dxf-overlay`, release `v1.0.0`).
 - Optional: `FileUtils.saveVectorLayerAs(layer, path, "GPKG")` "commit overlay
   to project" button (QField 4.1.3+).
 - Optional: turn TEXT entities into labels via `LayerUtils.defaultLabeling`
