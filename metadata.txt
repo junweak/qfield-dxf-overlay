@@ -3,5 +3,5 @@ name=DXF Overlay
 description=Drop a DXF drawing from the project folder onto the QField map as a temporary reference overlay. Works offline, handles local/arbitrary CAD coordinates via anchor or two-point placement, and writes nothing into your survey layers.
 author=Junweak
 icon=icon.svg
-version=1.0.1
+version=1.0.2
 homepage=https://github.com/junweak/qfield-dxf-overlay

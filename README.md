@@ -41,12 +41,12 @@ the point: it is a reference, not data.
 
 1. QField → side dashboard → gear → **Plugins**
 2. **Install plugin from URL** → paste
-   `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.1.zip`
+   `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.2.zip`
 3. Enable the plugin, accept the permission prompt
 
 **From a file**
 
-Copy `dist/dxf-overlay-v1.0.1.zip` to the phone, then use the same Plugins
+Copy `dist/dxf-overlay-v1.0.2.zip` to the phone, then use the same Plugins
 screen (or the community repository entry if it is published there).
 
 **Manual (development)**
@@ -106,7 +106,7 @@ the PRS92 coordinates instead.
 
 ```powershell
 node test/parser.test.js        # parser + transform unit tests (52 assertions)
-.\build.ps1 -Version 1.0.1      # -> dist/dxf-overlay-v1.0.1.zip
+.\build.ps1 -Version 1.0.2      # -> dist/dxf-overlay-v1.0.2.zip
 ```
 
 Lint the QML with any Qt 6 install:

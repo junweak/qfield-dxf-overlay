@@ -17,7 +17,7 @@ data.
 
 ```powershell
 node test/parser.test.js                                  # 52 assertions, no deps
-.\build.ps1 -Version 1.0.1                                # -> dist/dxf-overlay-v1.0.1.zip
+.\build.ps1 -Version 1.0.2                                # -> dist/dxf-overlay-v1.0.2.zip
 & "$env:LOCALAPPDATA\Programs\Python\Python313\Lib\site-packages\PySide6\qmllint.exe" main.qml qml\DxfImportDialog.qml
 ```
 

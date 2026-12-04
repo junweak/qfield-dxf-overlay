@@ -1,7 +1,7 @@
 # Builds dist/dxf-overlay-v<version>.zip with main.qml at the archive root,
 # which is what QField's plugin manager expects.
 param(
-    [string]$Version = "1.0.1"
+    [string]$Version = "1.0.2"
 )
 
 $ErrorActionPreference = "Stop"

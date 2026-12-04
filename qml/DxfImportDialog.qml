@@ -38,6 +38,7 @@ Rectangle {
     property bool rootFallback: false
 
     property var resourceSource: null
+    property string pendingPath: ""
 
     // Reading the whole drawing into JS memory is the one thing that can get
     // the app killed on a phone. Real survey plans are 0.2-3 MB; anything past
@@ -45,8 +46,83 @@ Rectangle {
     readonly property int maxFileMB: 10
     property double fileSize: 0
     property string warningText: ""
+    property string lastRunHint: ""
+
+    // Breadcrumbs. A native crash leaves nothing behind, so each step is
+    // appended to a small file in the project folder; on the next launch the
+    // dialog shows the last step that was reached.
+    function logPath() {
+        return homePath + "/dxf-overlay-log.txt";
+    }
+
+    function trace(step) {
+        try {
+            var stamp = new Date().toISOString().substring(11, 23);
+            var prev = "";
+            try {
+                prev = String(FileUtils.readFileContent(logPath()) || "");
+            } catch (e) {
+                prev = "";
+            }
+            if (prev.length > 40000) prev = prev.substring(prev.length - 12000);
+            FileUtils.writeFileContent(logPath(), prev + stamp + "  " + step + "\n");
+        } catch (e2) {
+            // logging must never break the import
+        }
+    }
+
+    function readLastTrace() {
+        try {
+            var log = String(FileUtils.readFileContent(logPath()) || "");
+            if (log === "") return "";
+            var lines = log.split("\n");
+            for (var i = lines.length - 1; i >= 0; i--) {
+                if (lines[i].replace(/^\s+|\s+$/g, "") !== "") return lines[i];
+            }
+        } catch (e) {
+            return "";
+        }
+        return "";
+    }
 
     // ---------------------------------------------------------------- helpers
+
+    // Runs the parser on an inline drawing and checks that the project folder
+    // is writable. Independent of the file picker, so it tells us whether a
+    // crash came from the drawing at all.
+    function selfTest() {
+        var report = [];
+
+        var demo = "0\nSECTION\n2\nENTITIES\n"
+                 + "0\nLINE\n8\nT\n10\n0\n20\n0\n11\n100\n21\n100\n"
+                 + "0\nCIRCLE\n8\nT\n10\n50\n20\n50\n40\n20\n"
+                 + "0\nENDSEC\n0\nEOF\n";
+        try {
+            var r = Dxf.parse(demo);
+            report.push(r.ok ? ("parser ok (" + r.entityCount + " entities)") : ("parser: " + r.error));
+        } catch (e) {
+            report.push("parser threw: " + e);
+        }
+
+        var logOk = false;
+        try {
+            trace("selftest");
+            logOk = String(FileUtils.readFileContent(logPath()) || "").indexOf("selftest") >= 0;
+        } catch (e2) {
+            logOk = false;
+        }
+        report.push(logOk ? "log ok" : "log NOT writable");
+
+        try {
+            report.push(dxfFolderModel.count + " in DXF folder");
+        } catch (e3) {
+            report.push("folder list unavailable");
+        }
+
+        var msg = "Self-test: " + report.join(" · ");
+        setStatus(msg);
+        trace(msg);
+    }
 
     function toast(message) {
         try {
@@ -114,11 +190,15 @@ Rectangle {
         homePath = home;
         visible = true;
         rootFallback = false;
+        trace("show: home=" + home);
+        lastRunHint = readLastTrace();
         if (!home) {
             setStatus("No project folder. Open a project, then try again.");
             return;
         }
         refreshFileList();
+        ensureDxfFolder();
+        lastRunHint = readLastTrace();
         if (!parsed) setStatus("Pick a DXF from the list, or import one from the device.");
     }
 
@@ -131,6 +211,23 @@ Rectangle {
         rootFallback = false;
         dxfFolderModel.folder = "";
         dxfFolderModel.folder = toFolderUrl(homePath + "/DXF");
+    }
+
+    // The folder list is the only intake that never touches Android's document
+    // picker. writeFileContent creates missing parent folders, so this also
+    // makes <project>/DXF exist, with a note readable in any file manager.
+    function ensureDxfFolder() {
+        if (!homePath) return;
+        try {
+            var note = homePath + "/DXF/README.txt";
+            if (!FileUtils.fileExists(note)) {
+                FileUtils.writeFileContent(note,
+                    "Put your .dxf files in this folder, then press Refresh in the DXF overlay dialog.\n");
+                refreshFileList();
+            }
+        } catch (e) {
+            // no permission: the list stays empty
+        }
     }
 
     function useRootFolder() {
@@ -147,6 +244,7 @@ Rectangle {
             setStatus("No project folder available.");
             return;
         }
+        trace("chooseFile: start");
         picking = true;
         try {
             platformUtilities.requestStoragePermission();
@@ -160,6 +258,7 @@ Rectangle {
         } catch (e2) {
             src = null;
         }
+        trace("chooseFile: getFile returned " + (src ? "source" : "null") + ", picking=" + picking);
 
         if (!src) {
             picking = false;
@@ -204,6 +303,7 @@ Rectangle {
     function handlePicked(path) {
         if (!picking) return;
         picking = false;
+        trace("resourceReceived: " + path);
         if (!path) {
             setStatus("No file selected.");
             return;
@@ -211,11 +311,23 @@ Rectangle {
         var p = localPath(path);
         var isAbsolute = p.charAt(0) === "/" || /^[a-zA-Z]:[\\/]/.test(p);
         if (!isAbsolute) p = homePath + "/" + p;
-        loadFile(p);
+
+        // On Android this runs inside QField's own activity-result callback.
+        // Step out of it before touching QGIS or the filesystem.
+        pendingPath = p;
+        pickupTimer.restart();
+    }
+
+    Timer {
+        id: pickupTimer
+        interval: 0
+        repeat: false
+        onTriggered: overlay.loadFile(overlay.pendingPath)
     }
 
     function loadFile(path) {
         var p = localPath(path);
+        trace("loadFile: " + p);
 
         var exists = false;
         try {
@@ -235,6 +347,7 @@ Rectangle {
             size = 0;
         }
         fileSize = size;
+        trace("loadFile: size=" + size + " bytes");
         if (size > maxFileMB * 1024 * 1024) {
             parsed = null;
             layerNames = [];
@@ -273,11 +386,14 @@ Rectangle {
 
     function doParse() {
         try {
+            trace("parse: reading " + currentPath);
             var raw = FileUtils.readFileContent(currentPath);
             var text = (raw === null || raw === undefined) ? "" : String(raw);
-            var result = Dxf.parse(text);
             raw = null;
+            trace("parse: read " + text.length + " chars");
+            var result = Dxf.parse(text);
             text = null;
+            trace("parse: " + (result.ok ? "ok" : "failed") + " entities=" + result.entityCount);
 
             if (!result.ok) {
                 busy = false;
@@ -476,6 +592,7 @@ Rectangle {
 
         busy = true;
         setStatus("Building layers…");
+        trace("import: start");
 
         try {
             var crs = resolveCrs();
@@ -551,6 +668,7 @@ Rectangle {
                 removeExisting(order[o]);
 
                 var layer = LayerUtils.memoryLayerFromJsonString(order[o], json, crs);
+                trace("import: layer '" + order[o] + "' -> " + (layer ? "created" : "null"));
                 if (!layer) continue;
 
                 if (dim) {
@@ -586,11 +704,13 @@ Rectangle {
 
             busy = false;
             setStatus("Imported " + created + " layer(s).");
+            trace("import: ok, " + created + " layer(s)");
             toast("DXF overlay: " + created + " layer(s) added");
             hide();
         } catch (e3) {
             busy = false;
             setStatus("Import failed: " + e3);
+            trace("import: failed " + e3);
         }
     }
 
@@ -683,6 +803,15 @@ Rectangle {
                             text: "Refresh"
                             onClicked: overlay.refreshFileList()
                         }
+                    }
+
+                    // Bisects a crash: proves whether the JS parser and the
+                    // project-folder log work on this device, without touching
+                    // the file picker at all.
+                    Button {
+                        Layout.fillWidth: true
+                        text: "Self-test (parser + log)"
+                        onClicked: overlay.selfTest()
                     }
 
                     Label {
@@ -1024,6 +1153,19 @@ Rectangle {
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
+            }
+
+            // Last step reached on the previous attempt. If the app was killed
+            // during an import, this line says where it died.
+            Label {
+                Layout.fillWidth: true
+                visible: overlay.lastRunHint !== ""
+                text: "Last attempt: " + overlay.lastRunHint
+                font.pixelSize: 10
+                color: "#8A6D3B"
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideMiddle
             }
 
             RowLayout {

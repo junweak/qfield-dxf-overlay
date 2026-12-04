@@ -2,6 +2,37 @@
 
 ## Done
 
+- 2026-12-04 — v1.0.2, instrumented: the crash boundary is now visible
+  - 1.0.0 and 1.0.1 both force-closed on the same phone right after choosing
+    the file, so guessing further is a waste. 1.0.2 records where it dies and
+    shows it back on the next launch.
+  - **Breadcrumbs**: `trace(step)` appends a timestamped line to
+    `<project>/dxf-overlay-log.txt` (truncated to the last 12 000 chars) at
+    `show`, `chooseFile: start`, `chooseFile: getFile returned`,
+    `resourceReceived`, `loadFile` + size, `parse: reading` / `read N chars` /
+    `ok|failed`, `import: start`, `import: layer …`, `import: ok`.
+    `readLastTrace()` shows the last line in the dialog as
+    "Last attempt: …". A native crash leaves nothing else behind.
+  - **Reading the breadcrumb**: last line `chooseFile: start` ⇒ the crash is
+    inside QField's own native picker, before our code runs again;
+    `resourceReceived: …` ⇒ intake; `parse: read N chars` ⇒ `Dxf.parse`;
+    `parse: ok` ⇒ layer creation.
+  - **Self-test button** ("Self-test (parser + log)"): parses an inline
+    2-entity DXF, checks the project folder is writable, reports the file
+    list count. Touches no file picker, so it separates "our JS is fine" from
+    "the picker/file is the problem" without a cable.
+  - **Deferred post-pick work**: `handlePicked()` only records the path and
+    restarts a 0-interval `Timer`. On Android the signal arrives inside
+    `QFieldActivity.onActivityResult` (JNI → Qt), and doing filesystem/QGIS
+    work there is avoidable re-entrancy.
+  - **`<project>/DXF/` is created** on open (via `writeFileContent`, which
+    mkpath's the parent) with a `README.txt` telling the user to drop drawings
+    there and press Refresh. That list is the only intake that never calls
+    Android's document picker — the workaround if the picker itself is what
+    kills the app.
+  - Existing 1.0.1 limits are unchanged (10 MB gate, 400k entities, 2M
+    vertices, 300k codes per block).
+
 - 2026-12-04 — v1.0.1, fixes the on-device force-close
   - **Symptom**: QField force-closed (no dialog) right after choosing a DXF.
   - **Cause**: `js/dxf.js` materialised the whole file as an array of
@@ -23,6 +54,11 @@
     (skipped entity types, truncation) now surface in the dialog in amber.
   - Tests: 52 assertions (was 46). New scale test parses a 20 000-entity /
     0.74 MB drawing and asserts time and retained memory stay proportional.
+  - **Unconfirmed**: 1.0.1 still force-closed on the reporter's phone, so the
+    memory theory is either not the whole story or 1.0.1 never reached the
+    device (install-from-URL replaces `<appdata>/plugins/dxf-overlay`
+    recursively but disables the plugin, so it has to be re-enabled in the
+    plugin list — worth checking the version shown there).
 
 - 2026-12-04 — review pass on the dialog (no on-device run yet)
   - `localPath()` helper: `file:///C:/x.dxf` → `C:/x.dxf` (the old code left a
@@ -77,17 +113,33 @@
 
 ## Next
 
-- Re-test on the phone with the same DXF that crashed 1.0.0. Two outcomes:
-  - it loads → memory was the cause, done;
-  - it refuses with "This DXF is N MB" → the drawing is simply too big for
-    on-device parsing, trim it in CAD or convert to GeoJSON.
-- If it still force-closes on a file **under** 10 MB, capture the trace:
-  `adb logcat -b crash -d > crash.txt` with the phone connected, or QField's
-  own log from the About screen. That would mean the cause is not memory.
+- **Read the breadcrumb on the phone.** Open the DXF overlay twice: the
+  "Last attempt: …" line under the status text is the last step of the
+  previous run. That single line decides the next fix:
+  - `chooseFile: start` → died inside QField's native picker
+    (`QFieldActivity.onActivityResult` → `DocumentFile.fromSingleUri`,
+    `documentFile.getName()`, `inputStreamToFile`). Not our code; nothing we
+    write in QML can prevent it. Workaround: put the DXF in
+    `<project>/DXF/` and tap it in the list instead.
+  - `resourceReceived: …` or `loadFile: …` → the intake resolves the wrong
+    path, or `FileUtils` refuses it.
+  - `parse: reading …` / `parse: read N chars` → memory again, with the real
+    file size now in the same log.
+  - `parse: ok` / `import: start` → layer creation
+    (`memoryLayerFromJsonString` / `addMapLayer`).
+- Press **Self-test (parser + log)** first: it parses an inline drawing and
+  checks the project folder is writable, with no file picker involved.
+- Connect the phone (USB debugging on) and capture
+  `adb logcat -b crash -d` — adb is installed at
+  `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`. That is definitive and
+  takes seconds.
+- Confirm the plugin list shows **1.0.2**, not 1.0.0: install-from-URL
+  replaces `<appdata>/plugins/dxf-overlay` but *disables* the plugin, so it has
+  to be re-enabled before the new build runs.
 - On-device test with a real PRS92 survey DXF and a local-coordinate one.
   Install from
-  `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.1.zip`
-  (repo: `junweak/qfield-dxf-overlay`, release `v1.0.1`).
+  `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.2.zip`
+  (repo: `junweak/qfield-dxf-overlay`, release `v1.0.2`).
 - Optional: `FileUtils.saveVectorLayerAs(layer, path, "GPKG")` "commit overlay
   to project" button (QField 4.1.3+).
 - Optional: turn TEXT entities into labels via `LayerUtils.defaultLabeling`
@@ -98,12 +150,13 @@
 
 ## Known bugs
 
-- Untested on hardware beyond the 1.0.0 force-close. The Android path
+- Force-close on the reporter's phone is still unresolved as of 1.0.1. The
+  memory fix is real (measured) but the crash survived it, and install may not
+  have replaced the running build. 1.0.2 exists to make the crash boundary
+  visible instead of guessing.
+- Untested on hardware beyond that crash. The Android path
   (`getFile` → async `resourceReceived`) and the desktop path (sync emit inside
-  `getFile`) are both handled, but only the desktop path has been reasoned
-  through, not run.
-- 1.0.0 crashed on a real drawing (out of memory, see above). 1.0.1 bounds it;
-  whether the same file now loads or hits the 10 MB gate is unconfirmed.
+  `getFile`) are both handled, but neither has been run on a real install.
 - `layer.opacity` is assigned inside try/catch; if the property is not exposed
   on the installed build the overlay simply stays fully opaque.
 - TEXT/MTEXT become points with a `dxf_text` attribute; labels are not enabled
