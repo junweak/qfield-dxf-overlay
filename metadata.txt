@@ -4,3 +4,4 @@ description=Drop a DXF drawing from the project folder onto the QField map as a 
 author=Junweak
 icon=icon.svg
 version=1.0.0
+homepage=https://github.com/junweak/qfield-dxf-overlay
