@@ -3,6 +3,12 @@
 // ---------------------------------------------------------------------------
 // Minimal ASCII DXF reader for QField.
 //
+// Streaming, single pass: the file text is walked with a cursor and each
+// entity is converted to geometry as soon as its group codes end. The old
+// version built an array of [code, value] arrays for the whole file, which on
+// a real CAD drawing cost several times the file size in RAM and got the app
+// killed on Android. Now only the geometry is retained.
+//
 // Parses the ENTITIES section (plus BLOCKS for INSERT expansion) into simple
 // geometry groups. No styling, no CRS: the caller applies units / axis swap /
 // similarity transform and builds GeoJSON.
@@ -17,6 +23,11 @@
 var MAX_BLOCK_DEPTH = 3;
 var ARC_STEP = Math.PI / 18; // 10 degrees
 
+// Backstops so a pathological drawing degrades instead of exhausting memory.
+var MAX_ENTITIES = 400000;
+var MAX_POINTS = 2000000;
+var MAX_BLOCK_CODES = 300000;
+
 function _num(v, d) {
     var n = parseFloat(v);
     return isNaN(n) ? d : n;
@@ -26,155 +37,56 @@ function _upper(v) {
     return String(v === undefined || v === null ? "" : v).replace(/^\s+|\s+$/g, "").toUpperCase();
 }
 
-// --- group codes -----------------------------------------------------------
+// --- line reader -----------------------------------------------------------
+// No split(): every line is a transient substring, so a 20 MB file does not
+// also allocate 1.5 million line strings up front.
 
-function pairs(text) {
-    var lines = text.split(/\r\n|\r|\n/);
-    var out = [];
-    var i = 0;
-    while (i + 1 < lines.length) {
-        var code = parseInt(lines[i].replace(/^\s+|\s+$/g, ""), 10);
-        if (isNaN(code)) {
-            i += 1;
-            continue;
+function reader(text) {
+    var pos = 0;
+    var len = text.length;
+    return {
+        next: function () {
+            if (pos >= len) return null;
+            var nl = text.indexOf("\n", pos);
+            var line;
+            if (nl === -1) {
+                line = text.substring(pos);
+                pos = len;
+            } else {
+                line = text.substring(pos, nl);
+                pos = nl + 1;
+            }
+            if (line.length > 0 && line.charCodeAt(line.length - 1) === 13) {
+                line = line.substring(0, line.length - 1);
+            }
+            return line;
         }
-        out.push([code, lines[i + 1]]);
-        i += 2;
-    }
-    return out;
+    };
 }
 
-function sections(list) {
-    var out = {};
-    var i = 0;
-    while (i < list.length) {
-        if (list[i][0] === 0 && _upper(list[i][1]) === "SECTION") {
-            var name = "";
-            i += 1;
-            if (i < list.length && list[i][0] === 2) {
-                name = _upper(list[i][1]);
-                i += 1;
-            }
-            var body = [];
-            while (i < list.length && !(list[i][0] === 0 && _upper(list[i][1]) === "ENDSEC")) {
-                body.push(list[i]);
-                i += 1;
-            }
-            if (name) out[name] = body;
-            i += 1;
-        } else {
-            i += 1;
-        }
-    }
-    return out;
-}
-
-function headerValue(list, variable) {
-    for (var i = 0; i < list.length; i++) {
-        if (list[i][0] === 9 && _upper(list[i][1]) === variable) {
-            for (var j = i + 1; j < list.length && list[j][0] !== 9; j++) {
-                if (list[j][0] === 70 || list[j][0] === 40) {
-                    return _num(list[j][1], 0);
-                }
-            }
-        }
-    }
-    return 0;
-}
-
-// --- entity stream ---------------------------------------------------------
+// --- entity model ----------------------------------------------------------
 
 function newEntity(type) {
-    return { type: type, codes: {}, verts: [] };
+    return { type: type, codes: {} };
 }
 
-function entities(list) {
-    var out = [];
-    var cur = null;
-    var poly = null;
-
-    function flush() {
-        if (!cur) return;
-        if (cur.type !== "VERTEX" && cur.type !== "SEQEND") out.push(cur);
-        cur = null;
+// One value stays a string; a repeated group code becomes a small array.
+// (DXF repeats 10/20/42 for every LWPOLYLINE vertex.)
+function setCode(e, code, val) {
+    var existing = e.codes[code];
+    if (existing === undefined) {
+        e.codes[code] = val;
+    } else if (typeof existing === "string") {
+        e.codes[code] = [existing, val];
+    } else {
+        existing.push(val);
     }
-
-    for (var i = 0; i < list.length; i++) {
-        var code = list[i][0];
-        var raw = list[i][1];
-
-        if (code === 0) {
-            var type = _upper(raw);
-            flush();
-
-            if (type === "ENDSEC" || type === "ENDBLK" || type === "EOF") {
-                poly = null;
-                continue;
-            }
-            if (type === "SEQEND") {
-                poly = null;
-                continue;
-            }
-            if (type === "VERTEX") {
-                var v = newEntity("VERTEX");
-                if (poly) poly.verts.push(v);
-                cur = v;
-                continue;
-            }
-            cur = newEntity(type);
-            if (type === "POLYLINE") poly = cur;
-            continue;
-        }
-
-        if (!cur) continue;
-        if (cur.codes[code] === undefined) cur.codes[code] = [];
-        cur.codes[code].push(raw);
-    }
-    flush();
-    return out;
 }
-
-function blocks(list) {
-    var out = {};
-    var name = null;
-    var body = [];
-    for (var i = 0; i < list.length; i++) {
-        var code = list[i][0];
-        var val = list[i][1];
-
-        if (code === 0) {
-            var t = _upper(val);
-            if (t === "BLOCK") {
-                name = null;
-                body = [];
-                continue;
-            }
-            if (t === "ENDBLK") {
-                if (name) out[name] = entities(body);
-                name = null;
-                body = [];
-                continue;
-            }
-            if (name !== null) body.push(list[i]);
-            continue;
-        }
-
-        if (name === null) {
-            // first group code 2 right after BLOCK carries the block name
-            if (code === 2) name = _upper(val);
-            continue;
-        }
-        body.push(list[i]);
-    }
-    return out;
-}
-
-// --- accessors -------------------------------------------------------------
 
 function first(e, code, def) {
     var a = e.codes[code];
-    if (!a || a.length === 0) return def;
-    return a[0];
+    if (a === undefined) return def;
+    return typeof a === "string" ? a : a[0];
 }
 
 function fnum(e, code, def) {
@@ -183,7 +95,8 @@ function fnum(e, code, def) {
 
 function arr(e, code) {
     var a = e.codes[code];
-    if (!a) return [];
+    if (a === undefined) return [];
+    if (typeof a === "string") return [_num(a, 0)];
     var out = [];
     for (var i = 0; i < a.length; i++) out.push(_num(a[i], 0));
     return out;
@@ -295,13 +208,14 @@ function geometry(e, blockMap, depth) {
     }
 
     if (type === "POLYLINE") {
+        var verts = e.verts || [];
         var vx = [];
         var vy = [];
         var vb = [];
-        for (var i = 0; i < e.verts.length; i++) {
-            vx.push(fnum(e.verts[i], 10, 0));
-            vy.push(fnum(e.verts[i], 20, 0));
-            vb.push(fnum(e.verts[i], 42, 0));
+        for (var i = 0; i < verts.length; i++) {
+            vx.push(fnum(verts[i], 10, 0));
+            vy.push(fnum(verts[i], 20, 0));
+            vb.push(fnum(verts[i], 42, 0));
         }
         var closedP = (Math.floor(fnum(e, 70, 0)) & 1) === 1;
         return { kind: closedP ? "polygon" : "line", pts: polyPoints(vx, vy, vb, closedP), text: "" };
@@ -359,8 +273,12 @@ function geometry(e, blockMap, depth) {
     if (type === "TEXT" || type === "MTEXT") {
         var txt = "";
         if (type === "MTEXT") {
-            var chunks = e.codes[3] || [];
-            for (var c = 0; c < chunks.length; c++) txt += chunks[c];
+            var chunks = e.codes[3];
+            if (typeof chunks === "string") {
+                txt += chunks;
+            } else if (chunks) {
+                for (var c = 0; c < chunks.length; c++) txt += chunks[c];
+            }
             txt += first(e, 1, "");
         } else {
             txt = first(e, 1, "");
@@ -421,6 +339,60 @@ function geometry(e, blockMap, depth) {
     return null;
 }
 
+// --- flat block body -> entity list ---------------------------------------
+// Block bodies are kept as a flat [code, value, code, value, ...] array and
+// only materialised into entities when the INSERT needs them.
+
+function entitiesFromFlat(flat) {
+    var out = [];
+    var cur = null;
+    var poly = null;
+    var vertex = null;
+
+    function flush() {
+        if (cur && cur.type !== "VERTEX" && cur.type !== "SEQEND") out.push(cur);
+        cur = null;
+    }
+
+    for (var i = 0; i + 1 < flat.length; i += 2) {
+        var code = flat[i];
+        var val = flat[i + 1];
+
+        if (code === 0) {
+            var type = _upper(val);
+            if (type === "VERTEX") {
+                if (poly) {
+                    vertex = newEntity("VERTEX");
+                    if (!poly.verts) poly.verts = [];
+                    poly.verts.push(vertex);
+                } else {
+                    vertex = null;
+                }
+                continue;
+            }
+            if (type === "SEQEND") {
+                flush();
+                poly = null;
+                vertex = null;
+                continue;
+            }
+            flush();
+            vertex = null;
+            cur = newEntity(type);
+            if (type === "POLYLINE") {
+                cur.verts = [];
+                poly = cur;
+            }
+            continue;
+        }
+
+        var target = vertex || cur;
+        if (target) setCode(target, code, val);
+    }
+    flush();
+    return out;
+}
+
 // --- public ----------------------------------------------------------------
 
 function parse(text) {
@@ -440,7 +412,7 @@ function parse(text) {
         res.error = "File is empty.";
         return res;
     }
-    if (text.indexOf("\u0000") === 0 || /^\s*AutoCAD Binary DXF/.test(text)) {
+    if (text.charCodeAt(0) === 0 || /^\s*AutoCAD Binary DXF/.test(text)) {
         res.error = "Binary DXF is not supported. Re-save the file as ASCII DXF in AutoCAD.";
         return res;
     }
@@ -449,23 +421,38 @@ function parse(text) {
         return res;
     }
 
-    var sec = sections(pairs(text));
-    if (!sec["ENTITIES"]) {
-        res.error = "DXF has no ENTITIES section.";
-        return res;
-    }
+    var r = reader(text);
 
-    var blockMap = blocks(sec["BLOCKS"] || []);
-    var list = entities(sec["ENTITIES"]);
+    var section = "";
+    var wantSection = false;
+    var headerVar = "";
 
-    res.insUnits = headerValue(sec["HEADER"] || [], "$INSUNITS");
+    var blockMap = {};
+    var blockName = null;
+    var blockFlat = null;
+    var blockTruncated = false;
+
+    var cur = null;
+    var poly = null;
+    var vertex = null;
 
     var groups = {};
     var groupOrder = [];
     var xmin = Infinity, ymin = Infinity, xmax = -Infinity, ymax = -Infinity;
+    var totalPoints = 0;
+    var stopped = "";
+    var sawEntities = false;
 
     function add(geom, cadLayer) {
+        if (stopped) return;
         if (!geom || !geom.pts || geom.pts.length === 0) return;
+
+        totalPoints += geom.pts.length;
+        if (totalPoints > MAX_POINTS) {
+            stopped = "Drawing is too large: stopped after " + MAX_POINTS + " vertices.";
+            return;
+        }
+
         var kind = geom.kind;
         if (kind === "polygon" && geom.pts.length < 4) kind = "line";
 
@@ -485,33 +472,194 @@ function parse(text) {
             if (py > ymax) ymax = py;
         }
 
-        var lname = cadLayer;
-        if (!res.layers[lname]) res.layers[lname] = { count: 0, kinds: {} };
-        res.layers[lname].count += 1;
-        res.layers[lname].kinds[kind] = (res.layers[lname].kinds[kind] || 0) + 1;
+        if (!res.layers[cadLayer]) res.layers[cadLayer] = { count: 0, kinds: {} };
+        res.layers[cadLayer].count += 1;
+        res.layers[cadLayer].kinds[kind] = (res.layers[cadLayer].kinds[kind] || 0) + 1;
     }
 
-    for (var i = 0; i < list.length; i++) {
-        var e = list[i];
+    function flushEntity() {
+        if (!cur) return;
+        var e = cur;
+        cur = null;
+        res.entityCount += 1;
+
+        if (res.entityCount > MAX_ENTITIES) {
+            if (!stopped) stopped = "Drawing has more than " + MAX_ENTITIES + " entities: stopped early.";
+            return;
+        }
+
         var g = geometry(e, blockMap, 0);
         if (!g) {
-            if (e.type !== "VERTEX") res.skipped[e.type] = (res.skipped[e.type] || 0) + 1;
-            continue;
+            res.skipped[e.type] = (res.skipped[e.type] || 0) + 1;
+            return;
         }
         if (g.insert) {
             for (var k = 0; k < g.insert.length; k++) {
                 add(g.insert[k], g.insert[k].layer || layerOf(e));
             }
-            continue;
+            return;
         }
         g.type = e.type;
         add(g, layerOf(e));
     }
 
-    res.entityCount = list.length;
+    function finishBlock() {
+        if (blockName !== null && blockFlat !== null) {
+            var ents = entitiesFromFlat(blockFlat);
+            if (ents.length > 0) blockMap[blockName] = ents;
+        }
+        blockName = null;
+        blockFlat = null;
+        blockTruncated = false;
+    }
+
+    var line = r.next();
+    while (line !== null) {
+        var code = parseInt(line, 10);
+        var val = r.next();
+        if (val === null) break;
+        if (isNaN(code)) {
+            line = r.next();
+            continue;
+        }
+
+        if (code === 0) {
+            var type = _upper(val);
+
+            if (type === "SECTION") {
+                flushEntity();
+                poly = null;
+                vertex = null;
+                wantSection = true;
+                line = r.next();
+                continue;
+            }
+
+            if (type === "ENDSEC") {
+                flushEntity();
+                poly = null;
+                vertex = null;
+                if (blockFlat !== null) finishBlock();
+                section = "";
+                line = r.next();
+                continue;
+            }
+
+            if (type === "EOF") {
+                flushEntity();
+                break;
+            }
+
+            if (section === "BLOCKS") {
+                if (type === "BLOCK") {
+                    blockName = null;
+                    blockFlat = [];
+                    blockTruncated = false;
+                } else if (type === "ENDBLK") {
+                    finishBlock();
+                } else if (blockFlat !== null) {
+                    if (blockFlat.length < MAX_BLOCK_CODES * 2) {
+                        blockFlat.push(0, type);
+                    } else if (!blockTruncated) {
+                        blockTruncated = true;
+                        res.warnings.push("Block '" + (blockName || "?") + "' is very large and was truncated.");
+                    }
+                }
+                line = r.next();
+                continue;
+            }
+
+            if (section === "ENTITIES") {
+                sawEntities = true;
+
+                if (type === "VERTEX") {
+                    if (poly) {
+                        vertex = newEntity("VERTEX");
+                        if (!poly.verts) poly.verts = [];
+                        poly.verts.push(vertex);
+                    }
+                    res.entityCount += 1;
+                    line = r.next();
+                    continue;
+                }
+
+                if (type === "SEQEND") {
+                    flushEntity();
+                    poly = null;
+                    vertex = null;
+                    res.entityCount += 1;
+                    line = r.next();
+                    continue;
+                }
+
+                flushEntity();
+                vertex = null;
+                if (stopped) {
+                    line = r.next();
+                    continue;
+                }
+                cur = newEntity(type);
+                if (type === "POLYLINE") {
+                    cur.verts = [];
+                    poly = cur;
+                }
+                line = r.next();
+                continue;
+            }
+
+            line = r.next();
+            continue;
+        }
+
+        if (wantSection && code === 2) {
+            section = _upper(val);
+            wantSection = false;
+            line = r.next();
+            continue;
+        }
+
+        if (section === "HEADER") {
+            if (code === 9) {
+                headerVar = _upper(val);
+            } else if (headerVar === "$INSUNITS" && (code === 70 || code === 40)) {
+                res.insUnits = _num(val, 0);
+            }
+            line = r.next();
+            continue;
+        }
+
+        if (section === "BLOCKS") {
+            if (blockFlat !== null) {
+                if (code === 2 && blockName === null) {
+                    blockName = _upper(val);
+                } else if (blockFlat.length < MAX_BLOCK_CODES * 2) {
+                    blockFlat.push(code, val);
+                }
+            }
+            line = r.next();
+            continue;
+        }
+
+        if (section === "ENTITIES") {
+            var target = vertex || cur;
+            if (target) setCode(target, code, val);
+            line = r.next();
+            continue;
+        }
+
+        line = r.next();
+    }
+
+    if (stopped) res.warnings.push(stopped);
+
     for (var o = 0; o < groupOrder.length; o++) res.groups.push(groups[groupOrder[o]]);
 
     if (isFinite(xmin)) res.extent = [xmin, ymin, xmax, ymax];
+
+    if (!sawEntities) {
+        res.error = "DXF has no ENTITIES section.";
+        return res;
+    }
 
     if (res.groups.length === 0) {
         res.error = "No supported drawing entities found (" + res.entityCount + " entities scanned).";

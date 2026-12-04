@@ -2,6 +2,28 @@
 
 ## Done
 
+- 2026-12-04 — v1.0.1, fixes the on-device force-close
+  - **Symptom**: QField force-closed (no dialog) right after choosing a DXF.
+  - **Cause**: `js/dxf.js` materialised the whole file as an array of
+    `[code, value]` arrays before doing anything. Measured peak heap:
+    46 MB for a 0.74 MB drawing, 144 MB for a 2.27 MB one — roughly 60× the
+    file size. A real CAD export with hatching/contours (5–15 MB) asks for
+    300–900 MB and Android kills the process; there is no JS exception to
+    report, which is exactly a "force close".
+  - **Fix**: single-pass streaming parser. A cursor walks the raw text, each
+    entity is converted to geometry as soon as its codes end, group codes stay
+    scalars until a code repeats. Same drawings now peak at 21 MB / 60 MB
+    (2.2–2.4× less) and parse 2–2.8× faster. Block bodies stay as a flat
+    `[code, value, …]` array and are only materialised for INSERT.
+  - **Guards**: 10 MB file gate before reading (`FileUtils.fileSize`), 400 000
+    entity cap, 2 000 000 vertex cap, 300 000 group-code cap per block, 400 000
+    vertex cap on import (counted over the *enabled* layers, so unticking
+    helps). Each one produces a message instead of a kill.
+  - File size is shown while loading and in the summary line; parser warnings
+    (skipped entity types, truncation) now surface in the dialog in amber.
+  - Tests: 52 assertions (was 46). New scale test parses a 20 000-entity /
+    0.74 MB drawing and asserts time and retained memory stay proportional.
+
 - 2026-12-04 — review pass on the dialog (no on-device run yet)
   - `localPath()` helper: `file:///C:/x.dxf` → `C:/x.dxf` (the old code left a
     leading slash and `FileUtils.fileExists` failed on Windows), plus
@@ -55,10 +77,17 @@
 
 ## Next
 
+- Re-test on the phone with the same DXF that crashed 1.0.0. Two outcomes:
+  - it loads → memory was the cause, done;
+  - it refuses with "This DXF is N MB" → the drawing is simply too big for
+    on-device parsing, trim it in CAD or convert to GeoJSON.
+- If it still force-closes on a file **under** 10 MB, capture the trace:
+  `adb logcat -b crash -d > crash.txt` with the phone connected, or QField's
+  own log from the About screen. That would mean the cause is not memory.
 - On-device test with a real PRS92 survey DXF and a local-coordinate one.
   Install from
-  `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.0.zip`
-  (repo: `junweak/qfield-dxf-overlay`, release `v1.0.0`).
+  `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.1.zip`
+  (repo: `junweak/qfield-dxf-overlay`, release `v1.0.1`).
 - Optional: `FileUtils.saveVectorLayerAs(layer, path, "GPKG")` "commit overlay
   to project" button (QField 4.1.3+).
 - Optional: turn TEXT entities into labels via `LayerUtils.defaultLabeling`
@@ -69,9 +98,12 @@
 
 ## Known bugs
 
-- Untested on hardware. The Android path (`getFile` → async `resourceReceived`)
-  and the desktop path (sync emit inside `getFile`) are both handled, but
-  neither has been run on a real install.
+- Untested on hardware beyond the 1.0.0 force-close. The Android path
+  (`getFile` → async `resourceReceived`) and the desktop path (sync emit inside
+  `getFile`) are both handled, but only the desktop path has been reasoned
+  through, not run.
+- 1.0.0 crashed on a real drawing (out of memory, see above). 1.0.1 bounds it;
+  whether the same file now loads or hits the 10 MB gate is unconfirmed.
 - `layer.opacity` is assigned inside try/catch; if the property is not exposed
   on the installed build the overlay simply stays fully opaque.
 - TEXT/MTEXT become points with a `dxf_text` attribute; labels are not enabled

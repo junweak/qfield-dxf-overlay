@@ -16,8 +16,8 @@ data.
 ## Commands
 
 ```powershell
-node test/parser.test.js                                  # 46 assertions, no deps
-.\build.ps1 -Version 1.0.0                                # -> dist/dxf-overlay-v1.0.0.zip
+node test/parser.test.js                                  # 52 assertions, no deps
+.\build.ps1 -Version 1.0.1                                # -> dist/dxf-overlay-v1.0.1.zip
 & "$env:LOCALAPPDATA\Programs\Python\Python313\Lib\site-packages\PySide6\qmllint.exe" main.qml qml\DxfImportDialog.qml
 ```
 
@@ -47,6 +47,10 @@ access" warnings — they are inherent to QField plugins and are not errors.
 - Coordinates: everything is normalised (axis swap → unit scale → similarity)
   before GeoJSON is written; the CRS is passed explicitly to
   `LayerUtils.memoryLayerFromJsonString`.
+- `js/dxf.js` parses with a cursor over the raw text: no `split()` of the whole
+  file, no `[code, value]` array for the whole file, scalar group codes until a
+  code repeats. Peak memory used to run ~60× the file size and got the app
+  killed on Android; that is why the parser is written this way.
 
 ## Don'ts
 
@@ -57,3 +61,8 @@ access" warnings — they are inherent to QField plugins and are not errors.
 - Don't read files outside the project folder: `FileUtils.readFileContent`
   refuses them. `platformUtilities.getFile()` copies into the project first.
 - Don't trust `$INSUNITS`; it is often 0 (unitless).
+- Don't go back to a full-file `pairs` array or `text.split()` in
+  `js/dxf.js`. A 2.3 MB drawing peaked at 144 MB that way and Android
+  force-closed QField with no error. Caps (`MAX_ENTITIES`, `MAX_POINTS`,
+  `MAX_BLOCK_CODES`) and the 10 MB size gate in the dialog exist for the same
+  reason — keep them.

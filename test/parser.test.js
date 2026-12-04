@@ -156,6 +156,35 @@ const pointJson = JSON.parse(Geo.toGeoJson(labels, t1, 4, "sample"));
 ok(pointJson.features[0].geometry.type === "Point", "point geometry");
 ok(pointJson.features[0].properties.dxf_text === "LOT 1", "text property carried");
 
+console.log("\n[scale]");
+(function () {
+  const n = 20000;
+  const parts = ["0\nSECTION\n2\nENTITIES\n"];
+  for (let i = 0; i < n; i++) {
+    parts.push(
+      "0\nLINE\n8\nL" + (i % 4) + "\n10\n" + i + "\n20\n0\n11\n" + (i + 1) + "\n21\n1\n"
+    );
+  }
+  parts.push("0\nENDSEC\n0\nEOF\n");
+  const big = parts.join("");
+
+  const before = process.memoryUsage().heapUsed;
+  const t0 = Date.now();
+  const r = Dxf.parse(big);
+  const ms = Date.now() - t0;
+  const mb = (process.memoryUsage().heapUsed - before) / 1048576;
+
+  ok(r.ok, "large drawing parses", r.error);
+  ok(r.entityCount === n, "entity count on large drawing", r.entityCount);
+  ok(r.groups.length === 4, "large drawing grouped by CAD layer", r.groups.length);
+  ok(r.groups[0].features.length === n / 4, "features distributed per layer", r.groups[0].features.length);
+  ok(ms < 5000, "large drawing parses in under 5 s", ms + " ms");
+  ok(mb < (big.length / 1048576) * 20, "retained memory stays proportional", mb.toFixed(1) + " MB");
+  console.log(
+    "       (" + (big.length / 1048576).toFixed(2) + " MB input, " + ms + " ms, +" + mb.toFixed(1) + " MB heap)"
+  );
+})();
+
 console.log("\n[edge cases]");
 ok(!Dxf.parse("").ok, "empty file rejected");
 ok(!Dxf.parse("hello world").ok, "non-DXF rejected");

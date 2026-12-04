@@ -41,12 +41,12 @@ the point: it is a reference, not data.
 
 1. QField → side dashboard → gear → **Plugins**
 2. **Install plugin from URL** → paste
-   `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.0.zip`
+   `https://github.com/junweak/qfield-dxf-overlay/releases/latest/download/dxf-overlay-v1.0.1.zip`
 3. Enable the plugin, accept the permission prompt
 
 **From a file**
 
-Copy `dist/dxf-overlay-v1.0.0.zip` to the phone, then use the same Plugins
+Copy `dist/dxf-overlay-v1.0.1.zip` to the phone, then use the same Plugins
 screen (or the community repository entry if it is published there).
 
 **Manual (development)**
@@ -94,6 +94,10 @@ the PRS92 coordinates instead.
   attribute. Labels are not switched on automatically.
 - **Big drawings are slow.** Parsing happens on the UI thread: a few thousand
   entities is instant, 100 000 will hang for a while. Filter layers.
+- **10 MB cap.** The whole file is read into memory and parsed in JS, so
+  anything above 10 MB is refused with a message instead of risking an Android
+  kill. In CAD, freeze the layers you do not need (hatching, contours, images)
+  before exporting, or convert the plan to GeoJSON in QGIS.
 - **Curves are tessellated** (10° steps), so a large-radius arc is a polyline
   with a few centimetres of chord error at most.
 - `$INSUNITS` is often "unitless" — always check the units combo.
@@ -101,8 +105,8 @@ the PRS92 coordinates instead.
 ## Development
 
 ```powershell
-node test/parser.test.js        # parser + transform unit tests (46 assertions)
-.\build.ps1 -Version 1.0.0      # -> dist/dxf-overlay-v1.0.0.zip
+node test/parser.test.js        # parser + transform unit tests (52 assertions)
+.\build.ps1 -Version 1.0.1      # -> dist/dxf-overlay-v1.0.1.zip
 ```
 
 Lint the QML with any Qt 6 install:

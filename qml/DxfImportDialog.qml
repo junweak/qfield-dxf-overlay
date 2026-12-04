@@ -39,6 +39,13 @@ Rectangle {
 
     property var resourceSource: null
 
+    // Reading the whole drawing into JS memory is the one thing that can get
+    // the app killed on a phone. Real survey plans are 0.2-3 MB; anything past
+    // this is a CAD export that should be trimmed first.
+    readonly property int maxFileMB: 10
+    property double fileSize: 0
+    property string warningText: ""
+
     // ---------------------------------------------------------------- helpers
 
     function toast(message) {
@@ -221,14 +228,39 @@ Rectangle {
             return;
         }
 
+        var size = 0;
+        try {
+            size = Number(FileUtils.fileSize(p));
+        } catch (e2) {
+            size = 0;
+        }
+        fileSize = size;
+        if (size > maxFileMB * 1024 * 1024) {
+            parsed = null;
+            layerNames = [];
+            layerChecks = [];
+            detailText = "";
+            warningText = "";
+            setStatus("This DXF is " + (size / 1048576).toFixed(1) + " MB. On-device parsing is capped at "
+                      + maxFileMB + " MB: in CAD, freeze or delete the layers you do not need and re-export, "
+                      + "or convert the plan to GeoJSON in QGIS.");
+            return;
+        }
+        if (size === 0) {
+            parsed = null;
+            setStatus("That file is empty (0 bytes).");
+            return;
+        }
+
         currentPath = p;
         baseName = baseNameOf(p);
         parsed = null;
         layerNames = [];
         layerChecks = [];
         detailText = "";
+        warningText = "";
         busy = true;
-        setStatus("Reading " + baseName + "…");
+        setStatus("Reading " + baseName + " (" + (size / 1048576).toFixed(1) + " MB)…");
         parseTimer.restart();
     }
 
@@ -244,6 +276,8 @@ Rectangle {
             var raw = FileUtils.readFileContent(currentPath);
             var text = (raw === null || raw === undefined) ? "" : String(raw);
             var result = Dxf.parse(text);
+            raw = null;
+            text = null;
 
             if (!result.ok) {
                 busy = false;
@@ -261,11 +295,13 @@ Rectangle {
             layerChecks = checks;
 
             detailText = result.entityCount + " entities · " + names.length + " CAD layers · units: "
-                    + Dxf.unitsLabel(result.insUnits);
+                    + Dxf.unitsLabel(result.insUnits) + " · " + (fileSize / 1048576).toFixed(1) + " MB";
+
+            warningText = result.warnings.length > 0 ? result.warnings.join(" ") : "";
 
             unitsCombo.currentIndex = unitsIndexFor(result.insUnits);
             busy = false;
-            setStatus("Ready to place.");
+            setStatus(warningText !== "" ? "Parsed with warnings — see below." : "Ready to place.");
         } catch (e) {
             busy = false;
             parsed = null;
@@ -425,6 +461,16 @@ Rectangle {
         }
     }
 
+    function countPoints() {
+        var total = 0;
+        for (var g = 0; g < parsed.groups.length; g++) {
+            var group = parsed.groups[g];
+            if (!isLayerEnabled(group.layer)) continue;
+            for (var f = 0; f < group.features.length; f++) total += group.features[f].pts.length;
+        }
+        return total;
+    }
+
     function doImport() {
         if (!parsed || busy) return;
 
@@ -446,6 +492,17 @@ Rectangle {
                 return;
             }
             var t = built.t;
+
+            // GeoJSON is built as one string per layer, then parsed again by
+            // QGIS: keep both copies out of a phone's memory.
+            var points = countPoints();
+            if (points > 400000) {
+                busy = false;
+                setStatus("The selected layers hold " + points + " vertices — too many to build in one go. "
+                          + "Untick CAD layers below (start with hatching, contours and symbols), or simplify "
+                          + "the drawing in CAD.");
+                return;
+            }
 
             // 5 decimals on projected metres is 0.01 mm; geographic degrees need 9
             var ext = Geo.extent(parsed, t);
@@ -672,6 +729,15 @@ Rectangle {
                         text: overlay.detailText
                         font.pixelSize: 11
                         color: "#555555"
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: overlay.warningText !== ""
+                        text: overlay.warningText
+                        font.pixelSize: 11
+                        color: "#B26A00"
                         wrapMode: Text.WordWrap
                     }
 
